@@ -50,6 +50,21 @@ export interface ThinkingBudgetsSettings {
 	high?: number;
 }
 
+export type FusionThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
+
+export interface FusionModelReference {
+	provider: string;
+	model: string;
+	thinkingLevel?: FusionThinkingLevel;
+}
+
+export interface FusionSettings {
+	participants?: FusionModelReference[];
+	judge?: FusionModelReference;
+	synthesizer?: FusionModelReference;
+	brief?: FusionModelReference;
+}
+
 export interface MarkdownSettings {
 	codeBlockIndent?: string; // default: "  "
 }
@@ -108,6 +123,7 @@ export interface Settings {
 	terminal?: TerminalSettings;
 	images?: ImageSettings;
 	enabledModels?: string[]; // Model patterns for cycling (same format as --models CLI flag)
+	fusion?: FusionSettings; // Fusion Model Configuration
 	doubleEscapeAction?: "fork" | "tree" | "none"; // Action for double-escape with empty editor (default: "tree")
 	treeFilterMode?: "default" | "no-tools" | "user-only" | "labeled-only" | "all"; // Default filter when opening /tree
 	thinkingBudgets?: ThinkingBudgetsSettings; // Custom token budgets for thinking levels
@@ -1116,6 +1132,20 @@ export class SettingsManager {
 	setEnabledModels(patterns: string[] | undefined): void {
 		this.globalSettings.enabledModels = patterns;
 		this.markModified("enabledModels");
+		this.save();
+	}
+
+	getFusionSettings(): FusionSettings {
+		return structuredClone(this.settings.fusion ?? {});
+	}
+
+	setFusionSettings(settings: FusionSettings | undefined): void {
+		if (settings) {
+			this.globalSettings.fusion = structuredClone(settings);
+		} else {
+			delete this.globalSettings.fusion;
+		}
+		this.markModified("fusion");
 		this.save();
 	}
 

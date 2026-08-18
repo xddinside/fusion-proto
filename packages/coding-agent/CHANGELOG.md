@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added `web_fetch` as a read-only built-in tool and enabled it for Research Fusion participant and judge models.
+
+### Changed
+
+- Changed Research Fusion judge guidance to prefer Jina Reader for readable web evidence, with direct-fetch fallback for rate limits and exact-fidelity cases.
+
 ### Fixed
 
 - Fixed inherited Google and `google-vertex` Gemini model metadata to map `latest` aliases to the current models, add Gemini 3.5 Flash for Vertex, correct Gemini 2.5 Flash Vertex cache pricing, and remove shut-down Vertex preview models ([#5761](https://github.com/earendil-works/pi/issues/5761)).

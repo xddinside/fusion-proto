@@ -52,6 +52,17 @@ export interface CustomMessage<T = unknown> {
 	timestamp: number;
 }
 
+export type CustomMessageWithContextFlag<T = unknown> = CustomMessage<T> & {
+	excludeFromContext?: boolean;
+};
+
+export type CustomMessageDraft<T = unknown> = Pick<
+	CustomMessage<T>,
+	"customType" | "content" | "display" | "details"
+> & {
+	excludeFromContext?: boolean;
+};
+
 export interface BranchSummaryMessage {
 	role: "branchSummary";
 	summary: string;
@@ -126,15 +137,22 @@ export function createCustomMessage(
 	display: boolean,
 	details: unknown | undefined,
 	timestamp: string,
-): CustomMessage {
-	return {
+	excludeFromContext?: boolean,
+): CustomMessageWithContextFlag {
+	const message = {
 		role: "custom",
 		customType,
 		content,
 		display,
 		details,
+		excludeFromContext,
 		timestamp: new Date(timestamp).getTime(),
-	};
+	} satisfies CustomMessageWithContextFlag;
+	return message;
+}
+
+export function getCustomMessageExcludeFromContext(message: CustomMessage): boolean {
+	return (message as CustomMessageWithContextFlag).excludeFromContext === true;
 }
 
 /**
@@ -160,6 +178,9 @@ export function convertToLlm(messages: AgentMessage[]): Message[] {
 						timestamp: m.timestamp,
 					};
 				case "custom": {
+					if (getCustomMessageExcludeFromContext(m)) {
+						return undefined;
+					}
 					const content = typeof m.content === "string" ? [{ type: "text" as const, text: m.content }] : m.content;
 					return {
 						role: "user",

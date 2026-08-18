@@ -26,6 +26,7 @@ import {
 	createLsTool,
 	createReadOnlyTools,
 	createReadTool,
+	createWebFetchTool,
 	createWriteTool,
 	type ToolName,
 	withFileMutationQueue,
@@ -120,6 +121,7 @@ export {
 	createGrepTool,
 	createFindTool,
 	createLsTool,
+	createWebFetchTool,
 };
 
 // Helper Functions

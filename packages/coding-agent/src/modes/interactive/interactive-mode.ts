@@ -9,11 +9,13 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import {
+	type Api,
 	type AssistantMessage,
 	getProviders,
 	type ImageContent,
 	type Message,
 	type Model,
+	type ModelThinkingLevel,
 	type OAuthProviderId,
 	type OAuthSelectPrompt,
 } from "@earendil-works/pi-ai";
@@ -73,6 +75,15 @@ import type {
 	ProjectTrustContext,
 } from "../../core/extensions/index.ts";
 import { FooterDataProvider, type ReadonlyFooterDataProvider } from "../../core/footer-data-provider.ts";
+import {
+	FusionRunExecutionError,
+	formatFusionConfigurationStatus,
+	formatFusionOnboarding,
+	resolveFusionConfiguration,
+	runResearchFusion,
+} from "../../core/fusion/research-fusion.ts";
+import { createFusionRunArtifactMessage, getFusionRunArtifacts } from "../../core/fusion/run-artifacts.ts";
+import type { FusionRunArtifact } from "../../core/fusion/run-details.ts";
 import { configureHttpDispatcher, formatHttpIdleTimeoutMs } from "../../core/http-dispatcher.ts";
 import { type AppKeybinding, KeybindingsManager } from "../../core/keybindings.ts";
 import { createCompactionSummaryMessage } from "../../core/messages.ts";
@@ -125,6 +136,7 @@ import { TreeSelectorComponent } from "./components/tree-selector.ts";
 import { TrustSelectorComponent } from "./components/trust-selector.ts";
 import { UserMessageComponent } from "./components/user-message.ts";
 import { UserMessageSelectorComponent } from "./components/user-message-selector.ts";
+import { FusionRunDetailsHost } from "./fusion-run-details-host.ts";
 import {
 	detectTerminalBackgroundTheme,
 	getAvailableThemes,
@@ -315,6 +327,8 @@ export class InteractiveMode {
 	// Thinking block visibility state
 	private hideThinkingBlock = false;
 
+	private fusionRunDetailsHost: FusionRunDetailsHost;
+
 	// Skill commands: command name -> skill file path
 	private skillCommands = new Map<string, string>();
 
@@ -420,6 +434,23 @@ export class InteractiveMode {
 		this.footerDataProvider = new FooterDataProvider(this.sessionManager.getCwd());
 		this.footer = new FooterComponent(this.session, this.footerDataProvider);
 		this.footer.setAutoCompactEnabled(this.session.autoCompactionEnabled);
+		this.fusionRunDetailsHost = new FusionRunDetailsHost({
+			tui: this.ui,
+			chatContainer: this.chatContainer,
+			editorContainer: this.editorContainer,
+			pendingMessagesContainer: this.pendingMessagesContainer,
+			widgetContainerBelow: this.widgetContainerBelow,
+			getEditor: () => this.editor,
+			getPersistedArtifacts: () => getFusionRunArtifacts(this.sessionManager.getBranch()),
+			getCwd: () => this.sessionManager.getCwd(),
+			getMarkdownTheme: () => this.getMarkdownThemeWithSettings(),
+			getHideThinkingBlock: () => this.hideThinkingBlock,
+			getHiddenThinkingLabel: () => this.hiddenThinkingLabel,
+			getShowImages: () => this.settingsManager.getShowImages(),
+			getImageWidthCells: () => this.settingsManager.getImageWidthCells(),
+			getToolDefinition: (toolName) => this.getRegisteredToolDefinition(toolName),
+			showWarning: (message) => this.showWarning(message),
+		});
 
 		// Load hide thinking block setting
 		this.hideThinkingBlock = this.settingsManager.getHideThinkingBlock();
@@ -2497,6 +2528,7 @@ export class InteractiveMode {
 		this.defaultEditor.onAction("app.editor.external", () => this.openExternalEditor());
 		this.defaultEditor.onAction("app.message.followUp", () => this.handleFollowUp());
 		this.defaultEditor.onAction("app.message.dequeue", () => this.handleDequeue());
+		this.defaultEditor.onAction("app.fusion.details", () => this.showFusionRunDetails());
 		this.defaultEditor.onAction("app.session.new", () => this.handleClearCommand());
 		this.defaultEditor.onAction("app.session.tree", () => this.showTreeSelector());
 		this.defaultEditor.onAction("app.session.fork", () => this.showUserMessageSelector());
@@ -2558,6 +2590,13 @@ export class InteractiveMode {
 				const searchTerm = text.startsWith("/model ") ? text.slice(7).trim() : undefined;
 				this.editor.setText("");
 				await this.handleModelCommand(searchTerm);
+				return;
+			}
+			if (text === "/fusion" || text.startsWith("/fusion ")) {
+				const task = text.startsWith("/fusion ") ? text.slice(8).trim() : "";
+				this.editor.addToHistory?.(text);
+				this.editor.setText("");
+				await this.handleFusionCommand(task);
 				return;
 			}
 			if (text === "/export" || text.startsWith("/export ")) {
@@ -5407,6 +5446,163 @@ export class InteractiveMode {
 		this.ui.requestRender();
 	}
 
+	private getFusionSettingsPath(): string {
+		return path.join(getAgentDir(), "settings.json");
+	}
+
+	private showFusionMarkdown(title: string, markdown: string): void {
+		this.chatContainer.addChild(new Spacer(1));
+		this.chatContainer.addChild(new DynamicBorder());
+		this.chatContainer.addChild(new Text(theme.bold(theme.fg("accent", title)), 1, 0));
+		this.chatContainer.addChild(new Spacer(1));
+		this.chatContainer.addChild(new Markdown(markdown, 1, 1, this.getMarkdownThemeWithSettings()));
+		this.chatContainer.addChild(new DynamicBorder());
+		this.ui.requestRender();
+	}
+
+	private showFusionStatus(primaryModel: Model<Api> | undefined, primaryThinkingLevel?: ModelThinkingLevel): void {
+		const settings = this.settingsManager.getFusionSettings();
+		const resolved = resolveFusionConfiguration(
+			settings,
+			this.session.modelRegistry,
+			primaryModel,
+			primaryThinkingLevel,
+		);
+		if (!resolved.ok) {
+			this.showFusionMarkdown(
+				"Fusion Onboarding",
+				`${formatFusionOnboarding(this.getFusionSettingsPath())}\n\n## Configuration issues\n${resolved.message}`,
+			);
+			return;
+		}
+
+		this.showFusionMarkdown(
+			"Fusion",
+			formatFusionConfigurationStatus(resolved.configuration, keyText("app.fusion.details")),
+		);
+	}
+
+	private showFusionRunDetails(): void {
+		this.fusionRunDetailsHost.toggle();
+	}
+
+	private async persistFusionRunArtifact(artifact: FusionRunArtifact, anchorEntryId: string | null): Promise<void> {
+		const message = createFusionRunArtifactMessage(artifact, anchorEntryId, keyText("app.fusion.details"));
+		await this.session.sendCustomMessage<FusionRunArtifact>(message, { triggerTurn: false });
+		this.fusionRunDetailsHost.refresh(message.details.runId);
+	}
+
+	private createFusionFailureMessage(
+		primaryModel: Model<Api>,
+		errorMessage: string,
+		status: "failed" | "aborted",
+	): AssistantMessage {
+		return {
+			role: "assistant",
+			content: [],
+			api: primaryModel.api,
+			provider: primaryModel.provider,
+			model: primaryModel.id,
+			usage: {
+				input: 0,
+				output: 0,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 0,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			},
+			stopReason: status === "aborted" ? "aborted" : "error",
+			errorMessage: `Fusion ${status}: ${errorMessage}`,
+			timestamp: Date.now(),
+		};
+	}
+
+	private async handleFusionCommand(task: string): Promise<void> {
+		const primaryModel = this.session.model as Model<Api> | undefined;
+		const primaryThinkingLevel = this.session.thinkingLevel as ModelThinkingLevel;
+		if (!task) {
+			this.showFusionStatus(primaryModel, primaryThinkingLevel);
+			return;
+		}
+		if (this.session.isStreaming) {
+			this.showWarning("Wait for the current response to finish before starting Fusion.");
+			return;
+		}
+		if (this.session.isCompacting) {
+			this.showWarning("Wait for compaction to finish before starting Fusion.");
+			return;
+		}
+		if (!primaryModel) {
+			this.showWarning("No Primary Model selected. Use /model to select one before running Fusion.");
+			return;
+		}
+
+		const resolved = resolveFusionConfiguration(
+			this.settingsManager.getFusionSettings(),
+			this.session.modelRegistry,
+			primaryModel,
+			primaryThinkingLevel,
+		);
+		if (!resolved.ok) {
+			this.showFusionMarkdown(
+				"Fusion Onboarding",
+				`${formatFusionOnboarding(this.getFusionSettingsPath())}\n\n## Configuration issues\n${resolved.message}`,
+			);
+			return;
+		}
+
+		const loader = new Loader(
+			this.ui,
+			(spinner) => theme.fg("accent", spinner),
+			(text) => theme.fg("muted", text),
+			"Fusion: starting...",
+		);
+		this.statusContainer.clear();
+		this.statusContainer.addChild(loader);
+		this.ui.requestRender();
+
+		try {
+			this.fusionRunDetailsHost.setActiveArtifact(undefined);
+			const result = await runResearchFusion({
+				task,
+				conversation: this.session.messages,
+				cwd: this.sessionManager.getCwd(),
+				primaryModel,
+				primaryThinkingLevel,
+				modelRegistry: this.session.modelRegistry,
+				settingsManager: this.settingsManager,
+				onStatus: (message) => {
+					loader.setMessage(message);
+				},
+				onArtifactUpdate: (artifact) => {
+					this.fusionRunDetailsHost.setActiveArtifact(artifact);
+				},
+			});
+			await this.session.recordSyntheticTurn(`/fusion ${task}`, result.synthesizedMessage);
+			const anchorEntryId = this.sessionManager.getLeafId();
+			await this.persistFusionRunArtifact(result.artifact, anchorEntryId);
+			this.fusionRunDetailsHost.setActiveArtifact(undefined);
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			const artifact =
+				error instanceof FusionRunExecutionError ? error.artifact : this.fusionRunDetailsHost.getActiveArtifact();
+			const status = artifact?.status === "aborted" ? "aborted" : "failed";
+			await this.session.recordSyntheticTurn(
+				`/fusion ${task}`,
+				this.createFusionFailureMessage(primaryModel, message, status),
+			);
+			const anchorEntryId = this.sessionManager.getLeafId();
+			if (artifact) {
+				await this.persistFusionRunArtifact(artifact, anchorEntryId);
+			}
+			this.fusionRunDetailsHost.setActiveArtifact(undefined);
+		} finally {
+			loader.stop();
+			this.statusContainer.clear();
+			this.ui.requestRender();
+		}
+	}
+
 	private handleChangelogCommand(): void {
 		const changelogPath = getChangelogPath();
 		const allEntries = parseChangelog(changelogPath);
@@ -5483,6 +5679,7 @@ export class InteractiveMode {
 		const cycleModelBackward = this.getAppKeyDisplay("app.model.cycleBackward");
 		const followUp = this.getAppKeyDisplay("app.message.followUp");
 		const dequeue = this.getAppKeyDisplay("app.message.dequeue");
+		const fusionDetails = this.getAppKeyDisplay("app.fusion.details");
 		const pasteImage = this.getAppKeyDisplay("app.clipboard.pasteImage");
 
 		let hotkeys = `
@@ -5526,6 +5723,7 @@ export class InteractiveMode {
 | \`${externalEditor}\` | Edit message in external editor |
 | \`${followUp}\` | Queue follow-up message |
 | \`${dequeue}\` | Restore queued messages |
+| \`${fusionDetails}\` | Open Fusion Run Details |
 | \`${pasteImage}\` | Paste image from clipboard |
 | \`/\` | Slash commands |
 | \`!\` | Run bash command |

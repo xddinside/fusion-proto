@@ -386,5 +386,6 @@ ${chalk.bold("Built-in Tool Names:")}
   grep   - Search file contents (read-only, off by default)
   find   - Find files by glob pattern (read-only, off by default)
   ls     - List directory contents (read-only, off by default)
+  web_fetch - Fetch known HTTP/HTTPS URLs (read-only, off by default)
 `);
 }

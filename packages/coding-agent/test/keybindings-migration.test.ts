@@ -85,4 +85,11 @@ describe("keybindings migration", () => {
 		expect(effective["tui.select.confirm"]).toBe("enter");
 		expect(effective["app.interrupt"]).toBe("ctrl+x");
 	});
+
+	it("uses a terminal-reachable Fusion Details shortcut by default", () => {
+		const keybindings = new KeybindingsManager();
+
+		expect(keybindings.getEffectiveConfig()["app.fusion.details"]).toBe("ctrl+x");
+		expect(keybindings.matches("\x18", "app.fusion.details")).toBe(true);
+	});
 });

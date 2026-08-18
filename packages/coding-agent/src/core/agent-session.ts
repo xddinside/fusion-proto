@@ -79,7 +79,13 @@ import {
 	wrapRegisteredTools,
 } from "./extensions/index.ts";
 import { emitSessionShutdownEvent } from "./extensions/runner.ts";
-import type { BashExecutionMessage, CustomMessage } from "./messages.ts";
+import {
+	type BashExecutionMessage,
+	type CustomMessage,
+	type CustomMessageDraft,
+	type CustomMessageWithContextFlag,
+	getCustomMessageExcludeFromContext,
+} from "./messages.ts";
 import type { ModelRegistry } from "./model-registry.ts";
 import { expandPromptTemplate, type PromptTemplate } from "./prompt-templates.ts";
 import type { ResourceExtensionPaths, ResourceLoader } from "./resource-loader.ts";
@@ -512,6 +518,7 @@ export class AgentSession {
 					event.message.content,
 					event.message.display,
 					event.message.details,
+					getCustomMessageExcludeFromContext(event.message),
 				);
 			} else if (
 				event.message.role === "user" ||
@@ -1299,7 +1306,7 @@ export class AgentSession {
 	 * @param options.deliverAs Delivery mode: "steer", "followUp", or "nextTurn"
 	 */
 	async sendCustomMessage<T = unknown>(
-		message: Pick<CustomMessage<T>, "customType" | "content" | "display" | "details">,
+		message: CustomMessageDraft<T>,
 		options?: { triggerTurn?: boolean; deliverAs?: "steer" | "followUp" | "nextTurn" },
 	): Promise<void> {
 		const appMessage = {
@@ -1308,8 +1315,9 @@ export class AgentSession {
 			content: message.content,
 			display: message.display,
 			details: message.details,
+			excludeFromContext: message.excludeFromContext,
 			timestamp: Date.now(),
-		} satisfies CustomMessage<T>;
+		} satisfies CustomMessageWithContextFlag<T>;
 		if (options?.deliverAs === "nextTurn") {
 			this._pendingNextTurnMessages.push(appMessage);
 		} else if (this.isStreaming) {
@@ -1327,6 +1335,7 @@ export class AgentSession {
 				message.content,
 				message.display,
 				message.details,
+				message.excludeFromContext,
 			);
 			this._emit({ type: "message_start", message: appMessage });
 			this._emit({ type: "message_end", message: appMessage });
@@ -1371,6 +1380,23 @@ export class AgentSession {
 			images,
 			source: "extension",
 		});
+	}
+
+	async recordSyntheticTurn(userText: string, assistantMessage: AssistantMessage): Promise<void> {
+		const userMessage: Message = {
+			role: "user",
+			content: userText,
+			timestamp: Date.now(),
+		};
+
+		this.agent.state.messages.push(userMessage);
+		await this._handleAgentEvent({ type: "message_start", message: userMessage });
+		await this._handleAgentEvent({ type: "message_end", message: userMessage });
+
+		this.agent.state.messages.push(assistantMessage);
+		await this._handleAgentEvent({ type: "message_start", message: assistantMessage });
+		await this._handleAgentEvent({ type: "message_end", message: assistantMessage });
+		await this._handleAgentEvent({ type: "agent_end", messages: [userMessage, assistantMessage] });
 	}
 
 	/**
